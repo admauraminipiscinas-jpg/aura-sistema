@@ -94,7 +94,8 @@ export function datosRemito(venta, cliente) {
   return {
     nro: venta.nro,
     fecha: fechaDDMMAAAA(venta.fecha),
-    vendedor: venta.vendedor || '',
+    // En el remito el vendedor va solo con su nombre: "Paola Re" → "Paola"
+    vendedor: String(venta.vendedor || '').trim().split(/\s+/)[0] || '',
     cliente: venta.cliente || '',
     dni: c.dni || '',
     telefono: c.telefono || '',
