@@ -18,6 +18,11 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
+<!-- Remito en PDF: el mismo generador que usa el servidor para el mail -->
+<script type="module">
+  import * as RemitoAura from './remito-pdf.js';
+  window.RemitoAura = RemitoAura;
+</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <style>
   :root{
@@ -1518,6 +1523,8 @@ function abrirOrden(nro){
      comprobante" no depende de window.opener: algunos navegadores lo cortan
      entre ventanas emergentes y el botón quedaba sin hacer nada, sin avisar. */
   const remitoStr = remitoHTML(nro);
+  /* Remito nuevo (PDF). Si no se puede armar, "Ver remito" muestra el de antes. */
+  const remitoPdfStr = visorRemitoPDF(nro);
 
   /* Texto que se lleva el botón "Copiar datos": los cinco datos que se usan para
      coordinar una entrega, uno por renglón y listos para pegar en WhatsApp. */
@@ -1799,7 +1806,7 @@ function abrirOrden(nro){
     function verRemito(){
       var w = window.open("", "_blank");
       if(!w){ alert("⚠️ Permití las ventanas emergentes para ver el remito"); return; }
-      w.document.write(${JSON.stringify(remitoStr || "")});
+      w.document.write(${JSON.stringify(remitoPdfStr || remitoStr || "").replace(/<\/script/gi,'<\\/script')});
       w.document.close();
     }
   <\/script>
@@ -1892,10 +1899,54 @@ function remitoHTML(nro){
   </body></html>`;
   return html;
 }
+/* ====== REMITO EN PDF ======
+   El PDF lo dibuja remito-pdf.js, el MISMO archivo que usa el servidor para el
+   remito que va por mail: así el que se ve acá y el que recibe el cliente son
+   iguales. Si el PDF no se puede armar (sin internet para cargar jsPDF, o el
+   archivo todavía no cargó), se muestra el remito HTML de antes: el botón
+   nunca queda sin hacer nada. */
+function remitoPDF(nro){
+  const v=VENTAS.find(x=>x.nro===nro); if(!v) return null;
+  if(!window.RemitoAura || !window.jspdf || !window.jspdf.jsPDF) return null;
+  const c=CLIENTES.find(x=>x.id===v.clienteId)||{};
+  const R=window.RemitoAura;
+  const datos=R.datosRemito(
+    {nro:v.nro, fecha:v.fecha, cliente:v.cliente, localidad:v.localidad, provincia:v.provincia,
+     vendedor:nombreVendedor(v), total:v.total, iva:v.iva, factura:v.factura, saldo:v.saldo, items:v.items||[]},
+    {dni:c.dni, telefono:c.tel, domicilio:c.domicilio, localidad:c.localidad, provincia:c.provincia});
+  return { doc:R.construirRemito(window.jspdf.jsPDF, datos), nombre:R.nombreArchivoRemito(v.nro, v.cliente) };
+}
+/* Página que muestra el PDF del remito con un botón para descargarlo con su
+   nombre (Remito_Aura_1558_Aymara_Frias.pdf). Devuelve null si no se pudo. */
+function visorRemitoPDF(nro){
+  let r=null;
+  try{ r=remitoPDF(nro); }catch(e){ console.warn('Remito PDF:', e); return null; }
+  if(!r) return null;
+  const b64=r.doc.output('datauristring').split(',').pop();
+  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(r.nombre)}</title>
+  <style>
+    html,body{margin:0;height:100%;background:#525659;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
+    .barra{display:flex;gap:10px;align-items:center;padding:10px 14px;background:#2b2f31;color:#fff}
+    .barra b{font-size:14px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+    .btn{background:#3f6f5e;color:#fff;border:none;border-radius:9px;padding:10px 18px;font-weight:700;cursor:pointer;font-size:14px}
+    iframe{display:block;width:100%;height:calc(100% - 58px);border:0;background:#525659}
+  </style></head><body>
+  <div class="barra"><b>📄 ${esc(r.nombre)}</b><button class="btn" onclick="descargar()">⬇️ Descargar PDF</button></div>
+  <iframe id="pdf" title="Remito"></iframe>
+  <script>
+    var NOMBRE=${JSON.stringify(r.nombre)};
+    var bin=atob(${JSON.stringify(b64)}), bytes=new Uint8Array(bin.length);
+    for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
+    var url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
+    document.getElementById('pdf').src=url;
+    function descargar(){ var a=document.createElement('a'); a.href=url; a.download=NOMBRE; document.body.appendChild(a); a.click(); a.remove(); }
+  <\/script></body></html>`;
+}
+
 /* Abre el remito en una ventana propia (usado cuando se llama directo, no
    desde adentro del popup de la orden). */
 function abrirRemito(nro){
-  const html=remitoHTML(nro); if(!html){ toast("Venta no encontrada"); return; }
+  const html=visorRemitoPDF(nro)||remitoHTML(nro); if(!html){ toast("Venta no encontrada"); return; }
   const w=window.open("","_blank");
   if(!w){ toast("⚠️ Permití las ventanas emergentes para ver el remito"); return; }
   w.document.write(html); w.document.close();
@@ -1905,6 +1956,11 @@ function abrirRemito(nro){
 function descargarRemitoPDF(nro){
   const v=VENTAS.find(x=>x.nro===nro); if(!v){ toast("Venta no encontrada"); return; }
   if(!window.jspdf || !window.jspdf.jsPDF){ toast("⚠️ Necesitás conexión a internet para generar el PDF"); return; }
+  /* Remito nuevo (mismo diseño que el del mail). Si falla, sigue el de antes. */
+  try{
+    const r=remitoPDF(nro);
+    if(r){ r.doc.save(r.nombre); toast(`✅ PDF del remito de la venta #${v.nro} generado`); return; }
+  }catch(e){ console.warn('Remito PDF:', e); }
   const c=CLIENTES.find(x=>x.id===v.clienteId)||{};
   const items=v.items||[];
   const piezas=items.reduce((a,i)=>a+(i.cant||0),0);
