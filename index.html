@@ -18,11 +18,6 @@
 <script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf-autotable/3.8.2/jspdf.plugin.autotable.min.js"></script>
-<!-- Remito en PDF: el mismo generador que usa el servidor para el mail -->
-<script type="module">
-  import * as RemitoAura from './remito-pdf.js';
-  window.RemitoAura = RemitoAura;
-</script>
 <script src="https://cdnjs.cloudflare.com/ajax/libs/Chart.js/4.4.1/chart.umd.min.js"></script>
 <style>
   :root{
@@ -160,6 +155,20 @@
   .kpi .n{font-size:26px;font-weight:800;margin-top:4px}
   .kpi .t{font-size:12px;color:var(--muted);text-transform:uppercase;letter-spacing:.4px}
   .bar{height:14px;border-radius:7px;background:var(--verde)}
+  /* Ranking de productos desplegable (Reportes → Productos vendidos) */
+  .rank-prod{cursor:pointer}
+  .rank-prod.abierto{background:#eaf3ef}
+  .rank-prod.abierto:hover{background:#e2efe9}
+  .rank-flecha{display:inline-block;width:12px;color:var(--muted);font-size:11px}
+  .rank-detalle>td{background:#f8fafb;padding:12px 14px}
+  .rank-detalle:hover{background:transparent}
+  .rank-det{font-size:13px}
+  .rank-det th{padding:4px 6px;background:transparent;border-bottom:1px solid var(--linea)}
+  .rank-det td{padding:7px 6px;font-size:13px;vertical-align:top}
+  .rank-det td:first-child{white-space:nowrap}
+  .rank-det .btn{white-space:nowrap;padding:5px 9px;font-size:12.5px}
+  .rank-det tbody tr:hover{background:#eef4f2}
+  .rank-det small{font-size:11px}
   .legend{font-size:13px;color:var(--muted)}
   .table-wrap{width:100%;overflow-x:auto;-webkit-overflow-scrolling:touch}
   .chkcell{width:34px;text-align:center}
@@ -514,6 +523,7 @@ let ESTADOS = [
   {nombre:"En camino Omar",          color:"azul"},
   {nombre:"En camino Santiago",      color:"azul"},
   {nombre:"En camino Diego",         color:"azul"},
+  {nombre:"En camino Tío Lucas",     color:"azul"},
   {nombre:"En camino Flete",         color:"violeta"},
   {nombre:"Entregado al cliente",    color:"verde"},
   {nombre:"En servicio de post venta", color:"naranja"},
@@ -1211,7 +1221,7 @@ function viewVentas(){
         <button class="btn btn-green" onclick="renderTablaVentas()">🔍 Buscar</button>
         <button class="btn btn-ghost btn-sm" onclick="toggleMasFiltros()">Ver más filtros ${ventasFiltrosOpen?'▲':'▾'}</button>
         <div style="flex:1;min-width:10px"></div>
-        <input class="search" placeholder="🔍 N° venta, cliente, teléfono, email, nota…" value="${esc(ventasQuery)}" oninput="ventasQuery=this.value;renderTablaVentas()">
+        <input class="search" placeholder="🔍 N° venta, cliente, teléfono, línea (270)…" value="${esc(ventasQuery)}" oninput="ventasQuery=this.value;renderTablaVentas()">
       </div>
       <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:12px">
         <button class="chip" onclick="setRango('30')">Últimos 30 días</button>
@@ -1256,12 +1266,12 @@ function viewVentas(){
           <span class="legend" id="ventasInfo"></span>
         </div>
         <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center">
-          ${(puede('exportar')||puede('cambiar_estado'))?`<div class="vmenu-wrap">
+          ${(puede('exportar')||puedeGestionarEstados())?`<div class="vmenu-wrap">
             <button class="btn btn-ghost btn-sm" id="ventasMasBtn" aria-haspopup="true" aria-expanded="false" title="Más acciones" onclick="toggleVentasMenu(event)">⋯ Ver más</button>
             <div class="vmenu" id="ventasMasMenu" role="menu">
               ${puede('exportar')?`<button role="menuitem" onclick="cerrarVentasMenu();exportarExcel(false)" title="Exportar a Excel todas las ventas del rango y filtros actuales">📊 Excel (filtradas)</button>`:''}
               ${puede('exportar')?`<button role="menuitem" id="btnExpSel" onclick="cerrarVentasMenu();exportarSeleccionExcel()" title="Exportar solo las ventas tildadas">✅ Exportar selección (<span id="selCount">0</span>)</button>`:''}
-              ${puede('cambiar_estado')?`<button role="menuitem" onclick="cerrarVentasMenu();abrirGestionEstados()">⚙️ Estados</button>`:''}
+              ${puedeGestionarEstados()?`<button role="menuitem" onclick="cerrarVentasMenu();abrirGestionEstados()">⚙️ Estados y choferes</button>`:''}
               ${esMaestro()?`<button role="menuitem" onclick="cerrarVentasMenu();probarSheet()" title="Comprueba que las ventas se estén copiando a la planilla de Google">🔗 Probar planilla de respaldo</button>`:''}
             </div>
           </div>`:''}
@@ -1320,7 +1330,16 @@ function ventasFiltradas(){
     if(ventasProvincia && (v.provincia||"")!==ventasProvincia) return false;
     if(q){
       const c=CLIENTES.find(x=>x.id===v.clienteId)||{};
-      const txt="#"+v.nro+" "+(v.cliente||"")+" "+(v.vendedor||"")+" "+nombreVendedor(v)+" "+(v.localidad||"")+" "+(v.provincia||"")+" "+(v.nota||"")+" "+(c.tel||"")+" "+(c.mail||"")+" "+(c.dni||"")+" "+(c.domicilio||"");
+      /* Los productos entran en la búsqueda pero NO en la tabla: así se puede
+         escribir "270" y sacar todas las ventas de esa línea para preparar la
+         carga de un camión, sin llenar la pantalla con una columna más (qué
+         piscina es se sigue viendo en el 👁️). Como los productos se llaman
+         "Minipiscina 270 - Arena", sirve igual "270", "arena", "climatizada"
+         o "270 arena" (se piden todas las palabras, en cualquier orden).
+         Se cuela alguna venta por el número (#1270 al buscar "270") o por un
+         teléfono que tenga esos dígitos: son pocas y se reconocen de una. */
+      const prods=(v.items||[]).map(i=>i.nombre||"").join(" ");
+      const txt="#"+v.nro+" "+(v.cliente||"")+" "+(v.vendedor||"")+" "+nombreVendedor(v)+" "+(v.localidad||"")+" "+(v.provincia||"")+" "+(v.nota||"")+" "+(c.tel||"")+" "+(c.mail||"")+" "+(c.dni||"")+" "+(c.domicilio||"")+" "+prods;
       if(!coincideBusqueda(txt, q)) return false;
     }
     return true;
@@ -1523,8 +1542,6 @@ function abrirOrden(nro){
      comprobante" no depende de window.opener: algunos navegadores lo cortan
      entre ventanas emergentes y el botón quedaba sin hacer nada, sin avisar. */
   const remitoStr = remitoHTML(nro);
-  /* Remito nuevo (PDF). Si no se puede armar, "Ver remito" muestra el de antes. */
-  const remitoPdfStr = visorRemitoPDF(nro);
 
   /* Texto que se lleva el botón "Copiar datos": los cinco datos que se usan para
      coordinar una entrega, uno por renglón y listos para pegar en WhatsApp. */
@@ -1563,9 +1580,10 @@ function abrirOrden(nro){
     : `<tr><td colspan="4" class="vacio">Esta venta no tiene productos cargados</td></tr>`;
 
   /* Seguimiento del pedido: marcamos hasta dónde llegó según el catálogo de estados. */
-  /* Los estados "En camino Omar / Santiago / Diego / Flete" son alternativas
+  /* Los estados "En camino …" (uno por chofer, más el flete) son alternativas
      (va uno U otro), no etapas sucesivas: en el seguimiento van como un solo
-     paso, y cuando la venta está en uno de ellos se aclara con quién va. */
+     paso, y cuando la venta está en uno de ellos se aclara con quién va.
+     No los enumeramos acá porque la lista la edita el Maestro. */
   const pasos=[];
   ESTADOS.forEach(e=>{
     if(/^en camino/i.test(e.nombre)){
@@ -1806,7 +1824,7 @@ function abrirOrden(nro){
     function verRemito(){
       var w = window.open("", "_blank");
       if(!w){ alert("⚠️ Permití las ventanas emergentes para ver el remito"); return; }
-      w.document.write(${JSON.stringify(remitoPdfStr || remitoStr || "").replace(/<\/script/gi,'<\\/script')});
+      w.document.write(${JSON.stringify(remitoStr || "")});
       w.document.close();
     }
   <\/script>
@@ -1899,54 +1917,10 @@ function remitoHTML(nro){
   </body></html>`;
   return html;
 }
-/* ====== REMITO EN PDF ======
-   El PDF lo dibuja remito-pdf.js, el MISMO archivo que usa el servidor para el
-   remito que va por mail: así el que se ve acá y el que recibe el cliente son
-   iguales. Si el PDF no se puede armar (sin internet para cargar jsPDF, o el
-   archivo todavía no cargó), se muestra el remito HTML de antes: el botón
-   nunca queda sin hacer nada. */
-function remitoPDF(nro){
-  const v=VENTAS.find(x=>x.nro===nro); if(!v) return null;
-  if(!window.RemitoAura || !window.jspdf || !window.jspdf.jsPDF) return null;
-  const c=CLIENTES.find(x=>x.id===v.clienteId)||{};
-  const R=window.RemitoAura;
-  const datos=R.datosRemito(
-    {nro:v.nro, fecha:v.fecha, cliente:v.cliente, localidad:v.localidad, provincia:v.provincia,
-     vendedor:nombreVendedor(v), total:v.total, iva:v.iva, factura:v.factura, saldo:v.saldo, items:v.items||[]},
-    {dni:c.dni, telefono:c.tel, domicilio:c.domicilio, localidad:c.localidad, provincia:c.provincia});
-  return { doc:R.construirRemito(window.jspdf.jsPDF, datos), nombre:R.nombreArchivoRemito(v.nro, v.cliente) };
-}
-/* Página que muestra el PDF del remito con un botón para descargarlo con su
-   nombre (Remito_Aura_1558_Aymara_Frias.pdf). Devuelve null si no se pudo. */
-function visorRemitoPDF(nro){
-  let r=null;
-  try{ r=remitoPDF(nro); }catch(e){ console.warn('Remito PDF:', e); return null; }
-  if(!r) return null;
-  const b64=r.doc.output('datauristring').split(',').pop();
-  return `<!DOCTYPE html><html lang="es"><head><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>${esc(r.nombre)}</title>
-  <style>
-    html,body{margin:0;height:100%;background:#525659;font-family:-apple-system,BlinkMacSystemFont,"Segoe UI",Roboto,Arial,sans-serif}
-    .barra{display:flex;gap:10px;align-items:center;padding:10px 14px;background:#2b2f31;color:#fff}
-    .barra b{font-size:14px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
-    .btn{background:#3f6f5e;color:#fff;border:none;border-radius:9px;padding:10px 18px;font-weight:700;cursor:pointer;font-size:14px}
-    iframe{display:block;width:100%;height:calc(100% - 58px);border:0;background:#525659}
-  </style></head><body>
-  <div class="barra"><b>📄 ${esc(r.nombre)}</b><button class="btn" onclick="descargar()">⬇️ Descargar PDF</button></div>
-  <iframe id="pdf" title="Remito"></iframe>
-  <script>
-    var NOMBRE=${JSON.stringify(r.nombre)};
-    var bin=atob(${JSON.stringify(b64)}), bytes=new Uint8Array(bin.length);
-    for(var i=0;i<bin.length;i++) bytes[i]=bin.charCodeAt(i);
-    var url=URL.createObjectURL(new Blob([bytes],{type:'application/pdf'}));
-    document.getElementById('pdf').src=url;
-    function descargar(){ var a=document.createElement('a'); a.href=url; a.download=NOMBRE; document.body.appendChild(a); a.click(); a.remove(); }
-  <\/script></body></html>`;
-}
-
 /* Abre el remito en una ventana propia (usado cuando se llama directo, no
    desde adentro del popup de la orden). */
 function abrirRemito(nro){
-  const html=visorRemitoPDF(nro)||remitoHTML(nro); if(!html){ toast("Venta no encontrada"); return; }
+  const html=remitoHTML(nro); if(!html){ toast("Venta no encontrada"); return; }
   const w=window.open("","_blank");
   if(!w){ toast("⚠️ Permití las ventanas emergentes para ver el remito"); return; }
   w.document.write(html); w.document.close();
@@ -1956,11 +1930,6 @@ function abrirRemito(nro){
 function descargarRemitoPDF(nro){
   const v=VENTAS.find(x=>x.nro===nro); if(!v){ toast("Venta no encontrada"); return; }
   if(!window.jspdf || !window.jspdf.jsPDF){ toast("⚠️ Necesitás conexión a internet para generar el PDF"); return; }
-  /* Remito nuevo (mismo diseño que el del mail). Si falla, sigue el de antes. */
-  try{
-    const r=remitoPDF(nro);
-    if(r){ r.doc.save(r.nombre); toast(`✅ PDF del remito de la venta #${v.nro} generado`); return; }
-  }catch(e){ console.warn('Remito PDF:', e); }
   const c=CLIENTES.find(x=>x.id===v.clienteId)||{};
   const items=v.items||[];
   const piezas=items.reduce((a,i)=>a+(i.cant||0),0);
@@ -2673,18 +2642,39 @@ function abrirReenviar(nro){
 function reenviarComprobante(nro){ toast("✉️ (demo) Comprobante reenviado"); cerrarModal(); }
 function reenviarCorreoCompleto(nro){ toast("✉️ (demo) Correo completo reenviado"); cerrarModal(); }
 
-/* Gestionar el catálogo de tipos de estado (solo maestro) */
+/* ====== CATÁLOGO DE ESTADOS (lo edita el Maestro) ========================
+   Acá se agrega, renombra, recolorea, reordena o quita un estado. Es también
+   el único lugar donde se dan de alta y de baja los CHOFERES: la sección
+   Choferes no tiene lista propia, los saca de los estados "En camino X"
+   (ver listaChoferes más abajo). Agregar "En camino Tío Lucas" crea el chofer
+   "Tío Lucas" en todo el sistema: el desplegable de la columna Estado, el
+   filtro de Ventas, el de Reportes, la hoja de ruta y la cuenta corriente. */
+
+/* Lo edita Maestro o Administrador, no cualquiera que pueda cambiar el estado
+   de una venta: la base solo deja escribir en `estados` a esos dos roles
+   (policy "estados escritura" de migracion_2026-08_seguridad.sql). Producción
+   cambia el estado de una venta pero no la lista de estados; antes veía el
+   panel, guardaba, y el cambio se perdía al recargar. */
+function puedeGestionarEstados(){ return esMaestro() || esAdmin(); }
+
 function abrirGestionEstados(){
-  if(!puede('cambiar_estado')){ toast("No tenés permiso para gestionar los estados"); return; }
+  if(!puedeGestionarEstados()){ toast("Solo el Maestro o un Administrador pueden cambiar la lista de estados"); return; }
   estadoDraft = ESTADOS.map(e=>({...e}));
   $("#modalRoot").innerHTML=`
     <div class="modal-overlay" onclick="if(event.target===this)cerrarModal()">
-      <div class="modal">
-        <header><h3>⚙️ Tipos de estado</h3><button class="x" onclick="cerrarModal()">✕</button></header>
+      <div class="modal" style="max-width:660px">
+        <header><h3>⚙️ Estados y choferes</h3><button class="x" onclick="cerrarModal()">✕</button></header>
         <div class="body">
-          <div class="help" style="margin-top:0">Estos son los estados que puede tener una piscina. Podés agregar, renombrar, cambiar el color o quitar.</div>
+          <div class="help" style="margin-top:0">Estos son los estados que puede tener un pedido. Podés agregar, renombrar, cambiar el color, reordenar con ↑↓ o quitar.</div>
+          <div class="help" style="background:#e0edff;border-color:#bfdbfe;color:#1a68d1">
+            <b>Los choferes se dan de alta acá.</b> Un estado que empiece con <b>En camino</b> crea el chofer
+            con el resto del nombre: <i>En camino Tío Lucas</i> → aparece <b>Tío Lucas</b> en la sección Choferes,
+            con su hoja de ruta y su cuenta corriente. Si un chofer deja de trabajar, quitale o renombrale el estado
+            (si todavía tiene plata sin rendir, rendila primero).
+          </div>
           <div id="estList" style="margin-top:14px"></div>
           <button class="btn btn-ghost btn-sm" style="margin-top:6px" onclick="addEstadoRow()">＋ Agregar estado</button>
+          <div class="legend" style="margin-top:10px">Lo que ya cargaste en las ventas no se toca: si renombrás o quitás un estado que alguna venta está usando, el sistema te avisa antes de guardar.</div>
         </div>
         <div class="foot">
           <button class="btn btn-ghost" onclick="cerrarModal()">Cancelar</button>
@@ -2696,15 +2686,22 @@ function abrirGestionEstados(){
 }
 function renderEstadoRows(){
   const cont=$("#estList"); if(!cont) return;
+  const ultima = estadoDraft.length-1;
   cont.innerHTML=estadoDraft.map((e,i)=>{
     const c=COLORES[e.color]||COLORES.gris;
-    return `<div class="row" data-i="${i}" style="gap:8px;align-items:center;margin-bottom:8px">
-      <span class="estPrev badge" style="background:${c.bg};color:${c.fg};min-width:96px;text-align:center">${esc(e.nombre||'—')}</span>
-      <input class="estNombre" value="${esc(e.nombre)}" placeholder="Nombre del estado" style="flex:2"
-             oninput="this.closest('.row').querySelector('.estPrev').textContent=this.value||'—'">
-      <select class="estColor" style="flex:1;max-width:120px" onchange="syncDraftFromDom();renderEstadoRows()">
+    const ch=/^en camino\s+(.+)$/i.exec(e.nombre||"");
+    return `<div class="row" data-i="${i}" style="gap:6px;align-items:center;margin-bottom:8px">
+      <span class="estPrev badge" style="background:${c.bg};color:${c.fg};min-width:84px;text-align:center">${esc(e.nombre||'—')}</span>
+      <div style="flex:2;min-width:120px">
+        <input class="estNombre" value="${esc(e.nombre)}" placeholder="Nombre del estado" style="width:100%"
+               oninput="this.closest('.row').querySelector('.estPrev').textContent=this.value||'—'">
+        ${ch?`<div class="legend" style="font-size:11px;margin-top:2px">🚚 chofer: <b>${esc(ch[1].trim())}</b></div>`:''}
+      </div>
+      <select class="estColor" style="flex:1;max-width:112px" onchange="syncDraftFromDom();renderEstadoRows()">
         ${Object.keys(COLORES).map(k=>`<option value="${k}" ${e.color===k?'selected':''}>${k}</option>`).join("")}
       </select>
+      <button class="btn btn-ghost btn-sm" title="Subir" ${i===0?'disabled':''} onclick="moverEstadoRow(${i},-1)">↑</button>
+      <button class="btn btn-ghost btn-sm" title="Bajar" ${i===ultima?'disabled':''} onclick="moverEstadoRow(${i},1)">↓</button>
       <button class="btn btn-ghost btn-sm" title="Quitar" onclick="delEstadoRow(${i})">🗑️</button>
     </div>`;
   }).join("");
@@ -2718,16 +2715,51 @@ function syncDraftFromDom(){
 }
 function addEstadoRow(){ syncDraftFromDom(); estadoDraft.push({nombre:"",color:"azul"}); renderEstadoRows(); }
 function delEstadoRow(i){ syncDraftFromDom(); estadoDraft.splice(i,1); renderEstadoRows(); }
+function moverEstadoRow(i,dir){
+  syncDraftFromDom();
+  const j=i+dir; if(j<0||j>=estadoDraft.length) return;
+  const t=estadoDraft[i]; estadoDraft[i]=estadoDraft[j]; estadoDraft[j]=t;
+  renderEstadoRows();
+}
+/* Cuántas ventas vigentes quedarían con un estado que ya no está en la lista. */
+function ventasConEstado(nombre){
+  return VENTAS.filter(v=>!v.cancelada && !esVentaVieja(v) && v.estado===nombre).length;
+}
+/* Devuelve true si guardó. El envoltorio de conexion.js lo necesita para no
+   escribir en la base cuando acá se frenó por una validación. */
 function guardarEstados(){
   syncDraftFromDom();
   const limpio=estadoDraft.filter(e=>e.nombre);
-  if(!limpio.length){ toast("⚠️ Tiene que haber al menos un estado"); return; }
+  if(!limpio.length){ toast("⚠️ Tiene que haber al menos un estado"); return false; }
   const nombres=limpio.map(e=>e.nombre.toLowerCase());
-  if(new Set(nombres).size!==nombres.length){ toast("⚠️ Hay estados con el mismo nombre"); return; }
+  if(new Set(nombres).size!==nombres.length){ toast("⚠️ Hay estados con el mismo nombre"); return false; }
+  /* Estados que se van del catálogo (quitados o renombrados). */
+  const sacados = ESTADOS.filter(e=>!nombres.includes((e.nombre||"").toLowerCase()));
+  /* Un chofer con plata sin rendir no se puede hacer desaparecer: esa plata la
+     tiene alguien de verdad y la cuenta corriente se arma desde su estado. */
+  const conPlata = sacados.filter(e=>/^en camino\s+/i.test(e.nombre||""))
+                          .map(e=>e.nombre.replace(/^en camino\s+/i,"").trim())
+                          .filter(ch=>debeChofer(ch)>0);
+  if(conPlata.length){
+    toast(`⚠️ ${conPlata.join(" y ")} todavía tiene plata sin rendir. Rendila antes de sacarle el estado.`);
+    return false;
+  }
+  const enUso = sacados.map(e=>({nombre:e.nombre, n:ventasConEstado(e.nombre)})).filter(x=>x.n>0);
+  if(enUso.length){
+    const detalle = enUso.map(x=>`· ${x.nombre} (${x.n} ${x.n===1?'venta':'ventas'})`).join("\n");
+    if(!confirm(`⚠️ Hay ventas usando estos estados:\n\n${detalle}\n\nSi los quitás o los renombrás, esas ventas se van a seguir viendo pero con un estado que ya no está en la lista, y hay que volver a elegírselo a mano.\n\n¿Guardo igual?`)) return false;
+  }
+  const antes = ESTADOS.map(e=>e.nombre).join(", ");
   ESTADOS=limpio;
+  const ahora = limpio.map(e=>e.nombre).join(", ");
+  if(antes!==ahora) auditar("Cambió los estados","estados","",`Antes: ${antes} · Ahora: ${ahora}`);
   cerrarModal();
-  if($("#tVentas")) viewVentas(); // refresca filtro y colores
+  /* Refrescamos la pantalla donde se note el cambio. Choferes se rearma entero
+     porque su lista sale justamente de estos estados. */
+  if(vistaActual==="ventas") viewVentas();      // filtro y colores
+  else if(vistaActual==="choferes") viewChoferes();
   toast("✅ Estados actualizados");
+  return true;
 }
 
 /* ====== CHOFERES (reparto y rendición de dinero) ==========================
@@ -2784,8 +2816,10 @@ function viewChoferes(){
   if(!chs.length){
     $("#main").innerHTML = `<h1 class="page">Choferes</h1>
       <div class="card"><div class="empty">Todavía no hay choferes configurados.<br><br>
-      Se crean solos: en <b>Ventas → ⚙️ Estados</b> agregá un estado que empiece con
-      <b>"En camino"</b> (por ejemplo <i>En camino Pedro</i>) y va a aparecer acá.</div></div>`;
+      Se crean solos: agregá un estado que empiece con <b>"En camino"</b>
+      (por ejemplo <i>En camino Pedro</i>) y el chofer aparece acá.
+      ${puedeGestionarEstados()?`<br><br><button class="btn btn-blue" onclick="abrirGestionEstados()">⚙️ Agregar un chofer</button>`:''}
+      </div></div>`;
     return;
   }
   if(!chofSel || !chs.includes(chofSel)) chofSel = chs[0];
@@ -2802,7 +2836,8 @@ function viewChoferes(){
 
   $("#main").innerHTML = `
     <h1 class="page">Choferes</h1>
-    <div class="hint">Acá seguís qué se llevó cada chofer y cuánta plata te tiene que rendir. La asignación se hace sola: cuando ponés una venta <b>"En camino Omar"</b>, aparece en la ruta de Omar.</div>
+    <div class="hint">Acá seguís qué se llevó cada chofer y cuánta plata te tiene que rendir. La asignación se hace sola: cuando ponés una venta <b>${esc(estadoDeChofer(chs[0]))}</b>, aparece en la ruta de ${esc(chs[0])}.</div>
+    ${puedeGestionarEstados()?`<div style="margin-bottom:14px"><button class="btn btn-ghost btn-sm" onclick="abrirGestionEstados()">⚙️ Agregar o quitar choferes</button></div>`:''}
     <div class="chof-kpis">${tarjetas}</div>
     <div id="chofBody"></div>`;
   renderChofBody();
@@ -3607,8 +3642,12 @@ function historialDesdeVentas(vts){
   const L=[];
   vts.forEach(v=>{ if(v.cancelada || esVentaVieja(v)) return; (v.items||[]).forEach(i=>{
     /* `vendedor` es la CLAVE para agrupar (el ID); `vendedorNombre` es lo que
-       se muestra, siempre el nombre actual del perfil. */
-    L.push({fecha:v.fecha,vendedor:claveVendedor(v),vendedorNombre:nombreVendedor(v),provincia:v.provincia||"Otras / s.d.",estado:v.estado||"",categoria:i.categoria||"Accesorios",producto:i.nombre,unidades:i.cant,monto:i.precio*i.cant});
+       se muestra, siempre el nombre actual del perfil.
+       `nro`, `cliente`, `localidad` y `entrega` no se usan para ningún total:
+       están para que el ranking de productos pueda abrirse y mostrar de qué
+       ventas salen esas unidades (para quién y para dónde son). */
+    L.push({fecha:v.fecha,vendedor:claveVendedor(v),vendedorNombre:nombreVendedor(v),provincia:v.provincia||"Otras / s.d.",estado:v.estado||"",categoria:i.categoria||"Accesorios",producto:i.nombre,unidades:i.cant,monto:i.precio*i.cant,
+            nro:v.nro,cliente:v.cliente||"",localidad:v.localidad||"",entrega:v.entrega||""});
   }); });
   return L;
 }
@@ -3633,6 +3672,10 @@ function vendedoresRep(){
 
 /* Estado de la sección Reportes */
 let repTab="productos", repDesde="", repHasta="", repCat="", repVend="", repProv="", repEstado="", repMetrica="unidades", repMes=null, repAnio=null, chartComp=null;
+/* Producto abierto en el ranking (null = todos cerrados). Se guarda el nombre
+   y no la posición: al cambiar un filtro el orden del ranking cambia, y con la
+   posición se habría quedado abierto otro producto. */
+let repProdAbierto=null;
 function provinciasRep(){ return [...new Set(HISTORIAL.map(l=>l.provincia).filter(Boolean))].sort((a,b)=>(""+a).localeCompare(b,'es')); }
 const MESES=["Ene","Feb","Mar","Abr","May","Jun","Jul","Ago","Sep","Oct","Nov","Dic"];
 const MESES_L=["Enero","Febrero","Marzo","Abril","Mayo","Junio","Julio","Agosto","Septiembre","Octubre","Noviembre","Diciembre"];
@@ -3758,8 +3801,18 @@ function htmlRepProductos(){
     </div>
     <div class="grid2">
       <div class="card">
-        <h3 style="margin-bottom:12px">Ranking de productos · ${esU?'unidades':'facturación'}</h3>
-        <table><tbody>${rankP.slice(0,12).map(r=>`<tr><td style="width:40%"><b>${esc(r.k)}</b><br><small class="legend">${esc(r.cat)}</small></td><td><div style="display:flex;align-items:center;gap:8px"><div class="bar" style="width:${Math.abs(val(r))/maxP*100}%;min-width:2px"></div><span>${fmt(val(r))}</span></div></td></tr>`).join("")||`<tr><td class="empty">Sin datos en el período</td></tr>`}</tbody></table>
+        <h3 style="margin-bottom:4px">Ranking de productos · ${esU?'unidades':'facturación'}</h3>
+        <div class="legend" style="margin-bottom:10px">Tocá cualquier renglón para ver de qué ventas sale: para quién, para dónde y con qué vendedor. Tocalo de nuevo y se cierra.</div>
+        <table><tbody>${rankP.slice(0,12).map(r=>{
+          const abierto = repProdAbierto===r.k;
+          /* El nombre viaja codificado: hay productos con comillas o apóstrofes
+             y romperían el atributo onclick. */
+          const enc = encodeURIComponent(r.k).replace(/'/g,"%27");
+          return `<tr class="rank-prod ${abierto?'abierto':''}" onclick="toggleRepProd('${enc}')" title="${abierto?'Cerrar el detalle':'Ver de qué ventas sale'}">
+            <td style="width:40%"><span class="rank-flecha">${abierto?'▾':'▸'}</span><b>${esc(r.k)}</b><br><small class="legend" style="margin-left:12px">${esc(r.cat)}</small></td>
+            <td><div style="display:flex;align-items:center;gap:8px"><div class="bar" style="width:${Math.abs(val(r))/maxP*100}%;min-width:2px"></div><span>${fmt(val(r))}</span></div></td>
+          </tr>`+(abierto?`<tr class="rank-detalle"><td colspan="2">${htmlDetalleProducto(r.k,lineas)}</td></tr>`:'');
+        }).join("")||`<tr><td class="empty">Sin datos en el período</td></tr>`}</tbody></table>
       </div>
       <div>
         <div class="card">
@@ -3771,6 +3824,53 @@ function htmlRepProductos(){
           <table><thead><tr><th>Categoría</th><th>Unidades</th><th>Facturación</th></tr></thead><tbody>${rankC.map(r=>`<tr><td><b>${esc(r.k)}</b></td><td>${r.u.toLocaleString("es-AR")}</td><td>${money(r.m)}</td></tr>`).join("")}</tbody></table>
         </div>
       </div>
+    </div>`;
+}
+
+/* Abre o cierra el detalle de un producto del ranking. */
+function toggleRepProd(enc){
+  const prod=decodeURIComponent(enc);
+  repProdAbierto = (repProdAbierto===prod) ? null : prod;
+  renderRepBody();
+}
+/* De qué ventas salen las unidades de un producto del ranking: para quién,
+   para dónde, con qué vendedor y en qué estado. Respeta los mismos filtros de
+   arriba (son las mismas `lineas` con las que se armó el ranking), así que
+   con Estado = "Procesando pedido" lista justo lo que falta despachar.
+   Va ordenado por fecha de entrega: lo que sale primero, arriba. */
+function htmlDetalleProducto(producto, lineas){
+  const filas=lineas.filter(l=>l.producto===producto && l.nro!=null);
+  if(!filas.length) return `<div class="legend">No se puede mostrar el detalle de este renglón (viene del histórico de ejemplo, sin ventas asociadas).</div>`;
+  const orden=filas.slice().sort((a,b)=>(""+(a.entrega||a.fecha||"")).localeCompare(""+(b.entrega||b.fecha||"")));
+  const uTot=orden.reduce((a,l)=>a+Number(l.unidades||0),0);
+  const mTot=orden.reduce((a,l)=>a+Number(l.monto||0),0);
+  /* Mirando varios años sin filtrar, un producto puede tener cientos de ventas
+     y el desplegable taparía la pantalla entera. Los totales de arriba son
+     siempre de TODAS; acá se listan las primeras. */
+  const TOPE=60, lista=orden.slice(0,TOPE);
+  /* Alguna venta vieja quedó cargada con cantidad negativa (una devolución o
+     una corrección). Se muestran igual, porque son las que explican por qué
+     el total del ranking da menos que la cantidad de ventas. */
+  const negs=orden.filter(l=>Number(l.unidades)<0).length;
+  return `
+    <div class="legend" style="margin-bottom:8px">
+      <b>${orden.length}</b> venta${orden.length===1?'':'s'} · <b>${uTot.toLocaleString("es-AR")} u</b> · ${money(mTot)}
+      <span style="opacity:.75">— ordenadas por fecha de entrega</span>
+      ${negs?`<br><span style="color:var(--rojo)">${negs} con cantidad negativa (devolución o corrección): restan del total.</span>`:''}
+      ${orden.length>TOPE?`<br><b>Se listan las primeras ${TOPE}.</b> Achicá el rango de fechas o filtrá por provincia o estado para verlas todas.`:''}
+    </div>
+    <div class="table-wrap">
+      <table class="rank-det">
+        <thead><tr><th>Venta</th><th>Entrega</th><th>Cliente</th><th>Vendedor</th><th class="r">u</th><th>Estado</th></tr></thead>
+        <tbody>${lista.map(l=>`<tr>
+          <td><button class="btn btn-ghost btn-sm" title="Ver la orden completa de la venta #${l.nro}" onclick="event.stopPropagation();abrirOrden(${l.nro})">#${l.nro} 👁️</button></td>
+          <td>${fmtFechaCorta(l.entrega)}<br><small class="legend">vendida ${fmtFechaCorta(l.fecha)}</small></td>
+          <td><b>${esc(l.cliente||'—')}</b><br><small class="legend">${esc(l.localidad||l.provincia||'—')}</small></td>
+          <td>${esc(l.vendedorNombre||nombreDeClaveVendedor(l.vendedor))}</td>
+          <td class="r"><b>${Number(l.unidades||0).toLocaleString("es-AR")}</b></td>
+          <td>${estBadge(l.estado||'—')}</td>
+        </tr>`).join("")}</tbody>
+      </table>
     </div>`;
 }
 

@@ -744,8 +744,48 @@ window.confirmarCancelarVenta=function(nro){
 };
 
 /* ---- Catálogos (reemplazan la lista completa en la base) ---- */
+
+/* Estados: primero se escriben los que quedan y DESPUÉS se borran los que ya
+   no están (la regla de la casa: insertar antes de borrar). Antes vaciaba la
+   tabla y recién entonces insertaba: si ese insert fallaba — sin internet, un
+   nombre repetido, la policy de RLS con un rol que no puede escribir — la
+   tabla `estados` quedaba VACÍA y al recargar no había ningún estado, ni para
+   la columna Estado ni para los choferes.
+   `estados.nombre` es unique, así que el upsert por nombre actualiza color y
+   orden de los que ya existían y crea los nuevos. Renombrar un estado = se
+   crea el nombre nuevo y se borra el viejo (las ventas guardan el texto del
+   estado, no el id: de eso avisa guardarEstados en index.html). */
 const _guardarEstados=window.guardarEstados;
-window.guardarEstados=async function(){ _guardarEstados(); try{ await SB.from('estados').delete().neq('id',-1); await SB.from('estados').insert(ESTADOS.map((e,i)=>({nombre:e.nombre,color:e.color,orden:i+1}))); }catch(ex){ toast("⚠️ Error guardando estados: "+ex.message); } };
+window.guardarEstados=async function(){
+  const previos = ESTADOS.map(e=>({...e}));
+  if(_guardarEstados()===false) return false;   // frenó una validación: no tocamos la base
+  const quedan = ESTADOS.map((e,i)=>({nombre:e.nombre, color:e.color, orden:i+1}));
+  let yaEscribio = false;
+  try{
+    const up = await SB.from('estados').upsert(quedan, {onConflict:'nombre'});
+    if(up.error) throw up.error;
+    yaEscribio = true;
+    const actuales = await SB.from('estados').select('id,nombre');
+    if(actuales.error) throw actuales.error;
+    const vivos = new Set(quedan.map(e=>e.nombre));
+    const sobran = (actuales.data||[]).filter(r=>!vivos.has(r.nombre)).map(r=>r.id);
+    if(sobran.length){
+      const del = await SB.from('estados').delete().in('id', sobran);
+      if(del.error) throw del.error;
+    }
+    return true;
+  }catch(ex){
+    /* Dejamos la pantalla como estaba: nadie tiene que seguir trabajando con
+       una lista que la base no tiene. */
+    ESTADOS.length=0; previos.forEach(e=>ESTADOS.push(e));
+    toast(yaEscribio
+      ? "⚠️ Los estados quedaron a medio guardar ("+ex.message+"). Recargá la página y fijate cómo quedó la lista."
+      : "⚠️ No se pudieron guardar los estados: "+ex.message+". Quedó la lista anterior.");
+    if(vistaActual==="ventas") viewVentas();
+    else if(vistaActual==="choferes") viewChoferes();
+    return false;
+  }
+};
 
 const _guardarCategorias=window.guardarCategorias;
 window.guardarCategorias=async function(){ _guardarCategorias(); try{ await SB.from('categorias').delete().neq('id',-1); await SB.from('categorias').insert(CATEGORIAS.map((c,i)=>({nombre:c,orden:i+1}))); }catch(ex){ toast("⚠️ Error guardando categorías: "+ex.message); } };
@@ -987,11 +1027,20 @@ setInterval(function(){
      "Procesando pedido"    -> chofer = vacío (todavía no salió)
      "Entregado al cliente" -> se MANTIENE el que tenía
    La última es la importante: al entregar, el chofer recién ahí tiene la plata
-   en la mano, así que la venta tiene que seguir en su cuenta corriente. */
+   en la mano, así que la venta tiene que seguir en su cuenta corriente.
+
+   El nombre se recorta del estado TAL CUAL está escrito. Antes se pasaba todo
+   a minúsculas y se recapitalizaba la primera letra, lo que andaba sólo con
+   choferes de una palabra: "En camino Tío Lucas" guardaba "Tío lucas", y como
+   listaChoferes() (index.html) lee "Tío Lucas" del estado, los dos nombres no
+   coincidían — la hoja de ruta y la cuenta corriente de ese chofer quedaban
+   siempre vacías aunque tuviera ventas y plata. Para los choferes de una
+   palabra el resultado es el mismo que antes. */
 function choferSegunEstado(estado, choferActual){
-  const e = String(estado||"").toLowerCase().trim();
-  const m = e.match(/^en camino\s+(.+)$/);
-  if(m) return m[1].trim().replace(/^./,c=>c.toUpperCase());
+  const txt = String(estado||"").trim();
+  const m = txt.match(/^en camino\s+(.+)$/i);
+  if(m) return m[1].trim();
+  const e = txt.toLowerCase();
   if(e.includes("procesando") || e.includes("presupuesto")) return null;
   return choferActual || null;   // entregado / post venta: no se toca
 }
