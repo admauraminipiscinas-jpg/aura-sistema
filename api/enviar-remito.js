@@ -1,13 +1,15 @@
 /* Función de servidor (Vercel) — Envía al cliente el correo de su compra.
    Adjunta TRES PDF: el remito (que se genera acá), el manual de usuario y
-   la garantía (esos dos son iguales para todos y se toman del propio
-   sitio; solo van en la venta nueva). El correo tiene diseño
+   la garantía (esos dos son iguales para todos, viajan junto con esta
+   función y solo van en la venta nueva). El correo tiene diseño
    aspiracional: header de marca, hero con el estado, detalle de la orden,
    timeline de seguimiento y los canales de contacto.
    Claves: GMAIL_USER, GMAIL_APP_PASSWORD (viven solo en el servidor). */
 import { createClient } from '@supabase/supabase-js';
 import nodemailer from 'nodemailer';
 import { jsPDF } from 'jspdf';
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 /* El remito se dibuja con el mismo generador que usa la pantalla de ventas
    ("Ver remito"), así el que llega por mail y el que se descarga son iguales. */
 import { construirRemito, datosRemito, nombreArchivoRemito } from '../remito-pdf.js';
@@ -15,11 +17,34 @@ import { construirRemito, datosRemito, nombreArchivoRemito } from '../remito-pdf
 /* Los PDF que van iguales para todos los clientes. Se suben al repo (raíz del
    sistema) y se sirven desde estas URL. Si cambia el dominio, actualizar acá.
    El nombre que ve el cliente en el correo es el de `nombre`. */
-const SITIO = 'https://aura-sistema-sigma.vercel.app';
+const SITIOS = ['https://www.sistemas-aura.com.ar', 'https://aura-sistema-sigma.vercel.app'];
 const ADJUNTOS_FIJOS = [
-  { url: `${SITIO}/manual-usuario-aura.pdf`,    nombre: 'Manual_de_usuario_Aura.pdf' },
-  { url: `${SITIO}/garantia-usuario-aura.pdf`,  nombre: 'Garantia_del_usuario_Aura.pdf' }
+  { archivo: 'manual-usuario-aura.pdf',   nombre: 'Manual_de_usuario_Aura.pdf' },
+  { archivo: 'garantia-usuario-aura.pdf', nombre: 'Garantia_del_usuario_Aura.pdf' }
 ];
+
+/* Trae un PDF fijo. Primero lo lee del propio paquete de la función (viaja
+   junto con el código: ver `includeFiles` en vercel.json), así no depende de
+   que el servidor pueda bajarlo por internet. Antes SOLO se bajaba por
+   internet, y si esa descarga fallaba el adjunto se salteaba en silencio:
+   el cliente recibía el remito sin manual ni garantía y nadie se enteraba.
+   Si por algo no está en el paquete, se intenta bajarlo de los dos dominios. */
+async function leerAdjuntoFijo(adj) {
+  try {
+    const buf = await readFile(path.join(process.cwd(), adj.archivo));
+    if (buf && buf.length > 1000) return buf;
+  } catch (e) { /* sigue con la descarga */ }
+  for (const sitio of SITIOS) {
+    try {
+      const r = await fetch(`${sitio}/${adj.archivo}`);
+      if (r.ok) {
+        const buf = Buffer.from(await r.arrayBuffer());
+        if (buf.length > 1000) return buf;
+      }
+    } catch (e) { /* prueba el siguiente */ }
+  }
+  return null;
+}
 
 /* Mail de contacto que LEE el cliente en el correo y en el pie del remito.
    Ojo: NO es la casilla desde la que sale el correo (esa es GMAIL_USER, y se
@@ -167,16 +192,21 @@ export default async function handler(req, res) {
     /* Adjuntos 2 y 3: manual de usuario y garantía — solo en la venta nueva,
        NO cuando es un cobro de saldo. Si alguno no se puede bajar, el correo
        sale igual con los que sí: el remito nunca se traba por esto. */
+    const faltan = [];
     if (!soloRemito) {
       for (const adj of ADJUNTOS_FIJOS) {
-        try {
-          const r = await fetch(adj.url);
-          if (r.ok) {
-            const ab = await r.arrayBuffer();
-            attachments.push({ filename: adj.nombre, content: Buffer.from(ab) });
-          }
-        } catch (e) { /* si no carga, igual mandamos el resto */ }
+        const buf = await leerAdjuntoFijo(adj);
+        if (buf) attachments.push({ filename: adj.nombre, content: buf });
+        else faltan.push(adj.nombre);
       }
+    }
+    if (faltan.length) console.error('enviar-remito: no se pudo adjuntar', faltan.join(', '), '— venta', venta.nro);
+
+    /* Prueba sin enviar (solo para verificar en un preview que los adjuntos
+       se cargan): devuelve qué archivos irían en el correo, sin mandarlo. */
+    if (req.body && req.body.soloVerificar === true) {
+      return res.status(200).json({ ok: true, verificacion: true,
+        adjuntos: attachments.map(a => ({ nombre: a.filename, bytes: a.content.length })), faltan });
     }
 
     const transporter = nodemailer.createTransport({
@@ -191,7 +221,7 @@ export default async function handler(req, res) {
       html: emailHTML(venta, tipo),
       attachments
     });
-    return res.status(200).json({ ok: true, email: cli.email });
+    return res.status(200).json({ ok: true, email: cli.email, adjuntos: attachments.map(a => a.filename), faltan });
   } catch (e) {
     return res.status(500).json({ error: e.message });
   }

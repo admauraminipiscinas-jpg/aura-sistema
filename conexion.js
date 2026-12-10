@@ -288,7 +288,9 @@ async function _confirmarVentaReal(){
      nadie se enteraba y el cliente se quedaba sin su comprobante. */
   if(remito && c.mail){
     enviarRemito({nro})
-      .then(()=>toast(`📧 Remito enviado a ${c.mail}`))
+      .then(j=>toast((j&&j.faltan&&j.faltan.length)
+        ? `⚠️ Remito enviado a ${c.mail}, pero SIN ${j.faltan.join(' ni ')}. Reenvialo con "Correo completo".`
+        : `📧 Remito enviado a ${c.mail}`))
       .catch(e=>{
         console.warn('Remito mail:',e);
         toast(`⚠️ La venta #${nro} se guardó, pero NO se pudo enviar el remito a ${c.mail}. Reenvialo con el botón 📤.`);
@@ -482,7 +484,8 @@ async function _enviarRemitoVenta(nro, completo){
   try{
     const j=await enviarRemito({nro, soloRemito:!completo});
     auditar(completo?"Correo completo reenviado":"Comprobante reenviado","venta",nro,j.email||c.mail);
-    toast("✅ Enviado a "+(j.email||c.mail));
+    if(j.faltan&&j.faltan.length) toast("⚠️ Enviado a "+(j.email||c.mail)+", pero SIN "+j.faltan.join(" ni ")+".");
+    else toast("✅ Enviado a "+(j.email||c.mail));
   }catch(ex){ toast("⚠️ "+(ex.message||'Error de conexión al enviar el correo')); }
 }
 window.reenviarComprobante = function(nro){ cerrarModal(); _enviarRemitoVenta(nro,false); };
